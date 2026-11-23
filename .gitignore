@@ -36,7 +36,19 @@ __pycache__/
 .venv/
 .pytest_cache/
 .ruff_cache/
+.ipynb_checkpoints/
 *.egg-info/
+
+# Downloaded CartoonGAN weights
+/notebooks/models/cartoongan/*.onnx
+/notebooks/models/cartoongan/*.part
+
+# Downloaded Cartoonify implementation and weights
+/notebooks/models/cartoonify/
+
+# Downloaded U-GAT-IT weights
+/notebooks/models/ugatit/*.pth
+/notebooks/models/ugatit/*.part
 
 # Claude Code (local settings)
 .claude/settings.local.json
