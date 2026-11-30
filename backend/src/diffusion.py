@@ -1,0 +1,319 @@
+"""Multi-adapter diffusion cartoonization after Jeon et al. (2025).
+
+H. Jeon et al., "A photo cartoonization method based on text-to-image diffusion
+model", Neurocomputing 620 (2025) 129221.
+
+The paper keeps an anime Stable Diffusion checkpoint frozen and steers it with
+three lightweight adapters:
+
+1. Cartoon-style adapter    -> LoRA, activated by a trigger word in the prompt
+2. Color-structure adapter  -> ControlNet conditioned on a SLIC superpixel image
+                               plus a Canny edge map (paper weights 0.7 : 0.3)
+3. Semantic adapter         -> IP-Adapter (CLIP image embedding injected through
+                               its own cross-attention layers, paper weight 0.5)
+
+The authors did not publish code or weights, so we rebuild the idea from
+pretrained building blocks (no own training):
+
+- Base model:  MeinaMix V11 (same checkpoint family as in the paper)
+- Style:       public Studio Ghibli LoRA for SD 1.5 (paper: own Miyazaki LoRA)
+- Structure:   ControlNet Canny for the edge map and ControlNet Tile for the
+               superpixel image (no superpixel ControlNet exists publicly)
+- Semantics:   original IP-Adapter for SD 1.5 (paper: IP-Adapter fine-tuned on
+               anime data)
+
+Like the classical pipeline, everything works on NumPy BGR images so the
+notebook and later the FastAPI backend can share the same functions.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+
+import cv2
+import numpy as np
+from PIL import Image
+from skimage.segmentation import slic
+
+# Hugging Face model ids. All of them are downloaded on first use (~8 GB total)
+# and cached in ~/.cache/huggingface.
+BASE_MODEL = "Meina/MeinaMix_V11"
+CONTROLNET_TILE = "lllyasviel/control_v11f1e_sd15_tile"
+CONTROLNET_CANNY = "lllyasviel/control_v11p_sd15_canny"
+IP_ADAPTER_REPO = "h94/IP-Adapter"
+IP_ADAPTER_VARIANTS = {
+    # Global image embedding, as in the paper.
+    "standard": "ip-adapter_sd15.safetensors",
+    # Patch embeddings: keeps more detail of the input photo.
+    "plus": "ip-adapter-plus_sd15.safetensors",
+    # Trained on face crops: our extension against the identity loss on portraits.
+    "face": "ip-adapter-plus-face_sd15.safetensors",
+}
+
+QUALITY_PROMPT = "masterpiece, best quality, highly detailed, anime illustration"
+NEGATIVE_PROMPT = (
+    "lowres, bad anatomy, bad hands, deformed, blurry, jpeg artifacts, "
+    "watermark, text, signature, photo, realistic, 3d render"
+)
+
+
+@dataclass(frozen=True)
+class CartoonStyle:
+    """A cartoon-style adapter: a LoRA plus the trigger words it was trained on."""
+
+    label: str
+    lora_repo: str | None = None
+    lora_file: str | None = None
+    trigger: str = ""
+
+
+# Add further styles here; each LoRA is loaded once and switched per request.
+STYLES = {
+    # Base model only: MeinaMix's own anime look (= "style adapter removed").
+    "anime": CartoonStyle(label="Anime (MeinaMix, ohne LoRA)"),
+    "ghibli": CartoonStyle(
+        label="Studio Ghibli",
+        lora_repo="artificialguybr/studioghibli-redmond-1-5v-studio-ghibli-lora-for-liberteredmond-sd-1-5",
+        lora_file="StudioGhibliRedmond-15V-LiberteRedmond-StdGBRedmAF-StudioGhibli.safetensors",
+        trigger="Studio Ghibli, StdGBRedmAF",
+    ),
+}
+
+
+@dataclass(frozen=True)
+class DiffusionParams:
+    """All knobs of the diffusion pipeline. Defaults follow the paper."""
+
+    style: str = "ghibli"
+    prompt: str = ""  # optional description of the image content
+    # Adapter weights (paper, Sec. 4.7.3): style 1.0, semantic 0.5, superpixel : canny = 0.7 : 0.3.
+    style_weight: float = 1.0
+    semantic_weight: float = 0.5
+    superpixel_weight: float = 0.7
+    canny_weight: float = 0.3
+    # Preprocessing for the color-structure adapter.
+    n_segments: int = 400
+    compactness: float = 10.0
+    canny_low: int = 100
+    canny_high: int = 200
+    # Sampling.
+    steps: int = 25
+    guidance_scale: float = 7.0
+    seed: int = 42
+    max_side: int = 768
+
+
+def resize_for_sd(img: np.ndarray, max_side: int = 768) -> np.ndarray:
+    """Scale the longer side to max_side and round both sides to multiples of 8.
+
+    The VAE downsamples by a factor of 8, so width and height must be divisible by 8.
+    SD 1.5 was trained on 512 px; much larger images produce duplicated objects.
+    """
+    h, w = img.shape[:2]
+    scale = min(1.0, max_side / max(h, w))
+    new_w = max(8, int(round(w * scale / 8)) * 8)
+    new_h = max(8, int(round(h * scale / 8)) * 8)
+    interpolation = cv2.INTER_AREA if scale < 1 else cv2.INTER_CUBIC
+    return cv2.resize(img, (new_w, new_h), interpolation=interpolation)
+
+
+def superpixel_image(
+    img: np.ndarray, n_segments: int = 400, compactness: float = 10.0
+) -> tuple[np.ndarray, np.ndarray]:
+    """SLIC superpixels, each filled with its mean color.
+
+    Returns (mean-color image in BGR, label map). Unlike a Canny map, this also
+    tells the diffusion model which colors belong *inside* the outlines.
+    """
+    rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+    # SLIC clusters pixels in (L, a, b, x, y); compactness trades color vs. spatial closeness.
+    labels = slic(rgb, n_segments=n_segments, compactness=compactness, start_label=0)
+    flat_labels = labels.ravel()
+    counts = np.bincount(flat_labels)
+    means = np.stack(
+        [np.bincount(flat_labels, weights=img[..., c].ravel()) / counts for c in range(3)],
+        axis=1,
+    )
+    mean_img = means[labels].astype(np.uint8)
+    return mean_img, labels
+
+
+def canny_image(img: np.ndarray, low: int = 100, high: int = 200) -> np.ndarray:
+    """Canny edge map as white lines on black, 3 channels (what ControlNet Canny expects)."""
+    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    edges = cv2.Canny(gray, low, high)
+    return cv2.cvtColor(edges, cv2.COLOR_GRAY2BGR)
+
+
+def preprocess(img: np.ndarray, params: DiffusionParams = DiffusionParams()) -> dict:
+    """All condition images for one photo, as BGR arrays of the same size."""
+    resized = resize_for_sd(img, params.max_side)
+    superpixels, labels = superpixel_image(resized, params.n_segments, params.compactness)
+    return {
+        "input": resized,
+        "superpixel": superpixels,
+        "superpixel_labels": labels,
+        "canny": canny_image(resized, params.canny_low, params.canny_high),
+    }
+
+
+def build_prompt(style: CartoonStyle, prompt: str = "") -> str:
+    """Trigger word first (activates the LoRA), then content, then quality tags."""
+    parts = [style.trigger, prompt, QUALITY_PROMPT]
+    return ", ".join(p for p in parts if p)
+
+
+def pick_device() -> tuple[str, "object"]:
+    """CUDA (Colab / university GPU) > Apple MPS > CPU, with a matching dtype."""
+    import torch
+
+    if torch.cuda.is_available():
+        return "cuda", torch.float16
+    if torch.backends.mps.is_available():
+        return "mps", torch.float16
+    return "cpu", torch.float32
+
+
+def to_pil(img: np.ndarray) -> Image.Image:
+    return Image.fromarray(cv2.cvtColor(img, cv2.COLOR_BGR2RGB))
+
+
+def to_bgr(img: Image.Image) -> np.ndarray:
+    return cv2.cvtColor(np.asarray(img.convert("RGB")), cv2.COLOR_RGB2BGR)
+
+
+class CartoonDiffusion:
+    """Frozen MeinaMix + the three adapters. Load once, then call cartoonize() often.
+
+    Model ids are constructor arguments so tests can pass small local models.
+    """
+
+    def __init__(
+        self,
+        device: str | None = None,
+        dtype=None,
+        ip_adapter_variant: str = "standard",
+        styles: dict[str, CartoonStyle] | None = None,
+        base_model: str = BASE_MODEL,
+        controlnet_tile: str = CONTROLNET_TILE,
+        controlnet_canny: str = CONTROLNET_CANNY,
+        ip_adapter_repo: str = IP_ADAPTER_REPO,
+    ):
+        import torch
+        from diffusers import (
+            ControlNetModel,
+            DPMSolverMultistepScheduler,
+            StableDiffusionControlNetPipeline,
+        )
+
+        auto_device, auto_dtype = pick_device()
+        self.device = device or auto_device
+        self.dtype = dtype or auto_dtype
+        self.styles = styles if styles is not None else STYLES
+        self.ip_adapter_repo = ip_adapter_repo
+
+        # Color-structure adapter: two ControlNets whose residuals are added up,
+        # each scaled by its own conditioning weight (superpixel, canny).
+        controlnets = [
+            ControlNetModel.from_pretrained(controlnet_tile, torch_dtype=self.dtype),
+            ControlNetModel.from_pretrained(controlnet_canny, torch_dtype=self.dtype),
+        ]
+        self.pipe = StableDiffusionControlNetPipeline.from_pretrained(
+            base_model,
+            controlnet=controlnets,
+            torch_dtype=self.dtype,
+            safety_checker=None,
+            requires_safety_checker=False,
+        )
+        # DPM++ 2M Karras: good quality in ~25 steps (common setting for anime checkpoints).
+        self.pipe.scheduler = DPMSolverMultistepScheduler.from_config(
+            self.pipe.scheduler.config, use_karras_sigmas=True
+        )
+
+        # Cartoon-style adapters: load every LoRA once under its style key.
+        self.loaded_loras = []
+        for key, style in self.styles.items():
+            if style.lora_repo:
+                self.pipe.load_lora_weights(
+                    style.lora_repo, weight_name=style.lora_file, adapter_name=key
+                )
+                self.loaded_loras.append(key)
+
+        # Semantic adapter.
+        self.ip_adapter_variant = None
+        self.set_ip_adapter(ip_adapter_variant)
+
+        self.pipe.to(self.device)
+        if self.device == "mps":
+            # Lower peak memory on Apple Silicon (shared RAM).
+            self.pipe.enable_attention_slicing()
+        self.pipe.set_progress_bar_config(disable=False)
+        self._torch = torch
+
+    def set_ip_adapter(self, variant: str) -> None:
+        """Swap the semantic adapter, e.g. to 'face' for portraits."""
+        if variant == self.ip_adapter_variant:
+            return
+        if variant not in IP_ADAPTER_VARIANTS:
+            raise ValueError(f"Unknown IP-Adapter variant {variant!r}")
+        if self.ip_adapter_variant is not None:
+            self.pipe.unload_ip_adapter()
+        self.pipe.load_ip_adapter(
+            self.ip_adapter_repo,
+            subfolder="models",
+            weight_name=IP_ADAPTER_VARIANTS[variant],
+        )
+        if hasattr(self, "_torch"):  # already moved to the device once
+            self.pipe.to(self.device)
+        self.ip_adapter_variant = variant
+
+    def _activate_style(self, style_key: str, weight: float) -> CartoonStyle:
+        if style_key not in self.styles:
+            raise ValueError(f"Unknown style {style_key!r}; available: {list(self.styles)}")
+        style = self.styles[style_key]
+        if not self.loaded_loras:
+            return style
+        if style.lora_repo and weight > 0:
+            self.pipe.enable_lora()
+            self.pipe.set_adapters([style_key], adapter_weights=[weight])
+        else:
+            self.pipe.disable_lora()
+        return style
+
+    def cartoonize(
+        self, img: np.ndarray, params: DiffusionParams = DiffusionParams()
+    ) -> tuple[np.ndarray, dict]:
+        """Cartoonize a BGR photo. Returns (result BGR, intermediate images)."""
+        steps = preprocess(img, params)
+        height, width = steps["input"].shape[:2]
+
+        style = self._activate_style(params.style, params.style_weight)
+        self.pipe.set_ip_adapter_scale(params.semantic_weight)
+
+        # Fixed CPU generator: same seed -> same image on CUDA, MPS and CPU.
+        generator = self._torch.Generator("cpu").manual_seed(params.seed)
+        result = self.pipe(
+            prompt=build_prompt(style, params.prompt),
+            negative_prompt=NEGATIVE_PROMPT,
+            image=[to_pil(steps["superpixel"]), to_pil(steps["canny"])],
+            controlnet_conditioning_scale=[params.superpixel_weight, params.canny_weight],
+            ip_adapter_image=to_pil(steps["input"]),
+            num_inference_steps=params.steps,
+            guidance_scale=params.guidance_scale,
+            width=width,
+            height=height,
+            generator=generator,
+        ).images[0]
+
+        steps["result"] = to_bgr(result)
+        return steps["result"], steps
+
+
+def ablation_params(params: DiffusionParams = DiffusionParams()) -> dict[str, DiffusionParams]:
+    """Full model and one variant per removed adapter (paper, Fig. 10 / Table 5)."""
+    return {
+        "Volles Modell": params,
+        "ohne Farb-Struktur": replace(params, superpixel_weight=0.0, canny_weight=0.0),
+        "ohne Semantik": replace(params, semantic_weight=0.0),
+        "ohne Style": replace(params, style="anime"),
+    }

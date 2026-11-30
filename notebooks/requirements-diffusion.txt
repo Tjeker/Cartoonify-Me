@@ -1,0 +1,9 @@
+# Diffusion pipeline (Meilenstein 3). Locally install requirements.txt first (OpenCV, NumPy, Jupyter).
+# torch is not pinned: Colab ships a CUDA build, on the Mac `pip install torch` gives the MPS build.
+torch>=2.4
+diffusers==0.43.0
+transformers==5.24.1
+accelerate==1.16.0
+peft==0.22.0
+safetensors==0.8.0
+scikit-image==0.26.0
