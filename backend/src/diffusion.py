@@ -96,6 +96,10 @@ class DiffusionParams:
     compactness: float = 10.0
     canny_low: int = 100
     canny_high: int = 200
+    # Smoothing before Canny: "none" (paper), "gaussian" or "bilateral" (edge-preserving).
+    # Removes fine texture (cobblestones, knitwear) so only the important outlines remain.
+    edge_smoothing: str = "none"
+    smoothing_passes: int = 2
     # Sampling.
     steps: int = 25
     guidance_scale: float = 7.0
@@ -138,9 +142,35 @@ def superpixel_image(
     return mean_img, labels
 
 
-def canny_image(img: np.ndarray, low: int = 100, high: int = 200) -> np.ndarray:
+def smooth_for_edges(img: np.ndarray, method: str = "bilateral", passes: int = 2) -> np.ndarray:
+    """Smooth an image before edge detection.
+
+    Derivative filters amplify noise and fine texture, because both are rapid intensity
+    changes too. Smoothing first suppresses them:
+    - gaussian:  linear low-pass filter, blurs texture *and* edges a little
+    - bilateral: non-linear, averages only over similar colors -> flattens texture,
+                 keeps strong edges sharp (same filter as in the classical pipeline)
+    """
+    result = img
+    for _ in range(passes):
+        if method == "gaussian":
+            result = cv2.GaussianBlur(result, (5, 5), 0)
+        elif method == "bilateral":
+            result = cv2.bilateralFilter(result, 9, 75, 75)
+        elif method != "none":
+            raise ValueError(f"Unknown smoothing method {method!r}")
+    return result
+
+
+def canny_image(
+    img: np.ndarray,
+    low: int = 100,
+    high: int = 200,
+    smoothing: str = "none",
+    passes: int = 2,
+) -> np.ndarray:
     """Canny edge map as white lines on black, 3 channels (what ControlNet Canny expects)."""
-    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    gray = cv2.cvtColor(smooth_for_edges(img, smoothing, passes), cv2.COLOR_BGR2GRAY)
     edges = cv2.Canny(gray, low, high)
     return cv2.cvtColor(edges, cv2.COLOR_GRAY2BGR)
 
@@ -153,7 +183,13 @@ def preprocess(img: np.ndarray, params: DiffusionParams = DiffusionParams()) -> 
         "input": resized,
         "superpixel": superpixels,
         "superpixel_labels": labels,
-        "canny": canny_image(resized, params.canny_low, params.canny_high),
+        "canny": canny_image(
+            resized,
+            params.canny_low,
+            params.canny_high,
+            params.edge_smoothing,
+            params.smoothing_passes,
+        ),
     }
 
 
