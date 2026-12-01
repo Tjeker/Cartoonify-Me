@@ -37,6 +37,7 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 *.egg-info/
+.ipynb_checkpoints/
 
 # Claude Code (local settings)
 .claude/settings.local.json
