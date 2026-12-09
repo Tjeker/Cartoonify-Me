@@ -1,13 +1,31 @@
 """Image processing functions. Add your own effects here."""
 
 import io
+from functools import lru_cache
+from threading import Lock
 from typing import BinaryIO
 
+import cv2
 from PIL import Image, ImageFilter, ImageOps
+
+from whitebox_processing import prepare_whitebox, render_whitebox
 
 # Limits stop accidentally huge photos from using too much memory.
 MAX_IMAGE_PIXELS = 20_000_000
 SUPPORTED_FORMATS = ("JPEG", "PNG", "WEBP", "GIF", "BMP", "TIFF")
+_whitebox_lock = Lock()
+
+
+@lru_cache(maxsize=2)
+def _prepare_whitebox_upload(data: bytes):
+    return prepare_whitebox(data)
+
+
+def process_image_whitebox(data: bytes, delta=1.0) -> bytes:
+    with _whitebox_lock:
+        case = _prepare_whitebox_upload(data)
+    _, encoded = cv2.imencode(".png", render_whitebox(case, delta))
+    return encoded.tobytes()
 
 
 def process_image_blur(file: BinaryIO) -> bytes:

@@ -51,6 +51,8 @@ __pycache__/
 
 # Downloaded White-box Cartoonization implementation and weights
 /notebooks/models/whitebox/
+/backend/models/whitebox/
+/backend/.whitebox-runtime/
 
 # Downloaded U-GAT-IT weights
 /notebooks/models/ugatit/*.pth
