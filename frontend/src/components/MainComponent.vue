@@ -212,7 +212,7 @@ ref="fileInput" :model-value="store.selectedImage?.file || null" label="Choose i
               @update:model-value="handleImageUpload" />
             <v-btn
 :prepend-icon="mdiUpload" color="primary" block :disabled="!store.selectedImage || isLoading"
-              :loading="isLoading" @click="applyProcessing">Create variant</v-btn>
+              :loading="isLoading" @click="applyProcessing">Cartoonify image</v-btn>
           </v-col>
         </v-row>
         <section v-if="variants.length" class="mt-6" aria-labelledby="variants-title">
