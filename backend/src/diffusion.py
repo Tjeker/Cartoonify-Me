@@ -106,8 +106,8 @@ STYLES = {
         lora_repo="artificialguybr/cutecartoon-redmond-1-5v-cute-cartoon-lora-for-liberteredmond-sd-1-5",
         lora_file="CuteCartoon15V-LiberteRedmodModel-Cartoon-CuteCartoonAF.safetensors",
         trigger="CuteCartoonAF, cute cartoon",
-        # At 1.4 it adds decorative rays and splashes to plain backgrounds.
-        weight=1.2,
+        # At 1.4 it adds decorative rays and splashes; at 1.2 faces still turned into anime faces.
+        weight=0.8,
     ),
 }
 
@@ -129,8 +129,10 @@ class DiffusionParams:
     # style_weight None = the recommended weight of the chosen style (CartoonStyle.weight).
     style_weight: float | None = None
     semantic_weight: float = 0.5
-    superpixel_weight: float = 0.7
-    canny_weight: float = 0.3
+    # Ours: stronger structure guidance (1.0 / 0.7). With the paper's 0.7 / 0.3, faces in
+    # portraits and group photos were redrawn as generic anime faces.
+    superpixel_weight: float = 1.0
+    canny_weight: float = 0.7
     # Preprocessing for the color-structure adapter.
     # More segments keep small far-away regions apart -> depth of the scene survives.
     n_segments: int = 800
@@ -144,6 +146,12 @@ class DiffusionParams:
     # Removes fine texture (cobblestones, knitwear) so only the important outlines remain.
     edge_smoothing: str = "bilateral"
     smoothing_passes: int = 2
+    # Denoising strength. 1.0 = start from pure noise (text-to-image, as in the paper):
+    # only the adapters carry the photo, so faces are redrawn in the model's anime scheme.
+    # < 1.0 = image-to-image: start from the noised photo itself, so identity, lighting and
+    # colors survive; lower values stay closer to the photo, higher ones change more.
+    # Ours: 0.75 keeps people recognizable and still changes texture and colors clearly.
+    strength: float = 0.75
     # Sampling.
     steps: int = 25
     guidance_scale: float = 7.0
@@ -151,10 +159,14 @@ class DiffusionParams:
     max_side: int = 768
 
 
-# Exact setup of the paper (no smoothing, 400 superpixels, Canny 100/200, LoRA weight 1.0).
+# Exact setup of the paper (text-to-image, no smoothing, 400 superpixels, Canny 100/200,
+# ControlNet weights 0.7 / 0.3, LoRA weight 1.0).
 PAPER_PARAMS = DiffusionParams(
     negative_prompt="",
     style_weight=1.0,
+    superpixel_weight=0.7,
+    canny_weight=0.3,
+    strength=1.0,
     n_segments=400,
     superpixel_blur=0.0,
     canny_low=100,
@@ -334,6 +346,7 @@ class CartoonDiffusion:
                 self.loaded_loras.append(key)
 
         # Semantic adapter.
+        self._img2img_pipe = None
         self.ip_adapter_variant = None
         self.set_ip_adapter(ip_adapter_variant)
 
@@ -360,6 +373,18 @@ class CartoonDiffusion:
         if hasattr(self, "_torch"):  # already moved to the device once
             self.pipe.to(self.device)
         self.ip_adapter_variant = variant
+        self._img2img_pipe = None  # rebuilt with the new adapter on the next call
+
+    def _img2img(self):
+        """Image-to-image view of the loaded pipeline (shares all weights, no extra memory)."""
+        if self._img2img_pipe is None:
+            from diffusers import StableDiffusionControlNetImg2ImgPipeline
+
+            # Built from the very same module objects. (from_pipe() would copy part of the
+            # weights here: 10 GB instead of 5 GB, which spills out of an 8 GB GPU.)
+            self._img2img_pipe = StableDiffusionControlNetImg2ImgPipeline(**self.pipe.components)
+            self._img2img_pipe.set_progress_bar_config(disable=False)
+        return self._img2img_pipe
 
     def _activate_style(self, style_key: str, weight: float | None) -> CartoonStyle:
         if style_key not in self.styles:
@@ -388,7 +413,7 @@ class CartoonDiffusion:
 
         # Fixed CPU generator: same seed -> same image on CUDA, MPS and CPU.
         generator = self._torch.Generator("cpu").manual_seed(params.seed)
-        result = self.pipe(
+        kwargs = dict(
             prompt=build_prompt(style, params.prompt),
             negative_prompt=", ".join(p for p in (NEGATIVE_PROMPT, params.negative_prompt) if p),
             image=[to_pil(steps["superpixel"]), to_pil(steps["canny"])],
@@ -399,7 +424,15 @@ class CartoonDiffusion:
             width=width,
             height=height,
             generator=generator,
-        ).images[0]
+        )
+        if params.strength < 1.0:
+            # Same weights, different entry point: the photo is noised to `strength`
+            # and denoised from there; the ControlNets get their images as control_image.
+            kwargs["control_image"] = kwargs.pop("image")
+            result = self._img2img()(image=to_pil(steps["input"]), strength=params.strength, **kwargs)
+        else:
+            result = self.pipe(**kwargs)
+        result = result.images[0]
 
         steps["result"] = to_bgr(result)
         return steps["result"], steps

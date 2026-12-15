@@ -99,6 +99,7 @@ onMounted(async () => {
 <template>
   <v-alert v-if="loadError" type="error" density="compact" role="alert">{{ loadError }}</v-alert>
   <div v-else-if="options" class="d-flex flex-column ga-2">
+    <!-- Simple view: method and one of our tuned style presets. -->
     <div class="d-flex flex-wrap align-center ga-3">
       <v-btn-toggle
         :model-value="method"
@@ -124,14 +125,6 @@ onMounted(async () => {
         :disabled="disabled"
         @update:model-value="resetToStyle"
       />
-      <v-btn
-        :prepend-icon="mdiRestore"
-        variant="text"
-        size="small"
-        :disabled="disabled"
-        @click="resetToStyle()"
-        >Reset sliders</v-btn
-      >
     </div>
 
     <p v-if="!diffusion.available" class="text-body-small text-medium-emphasis">
@@ -142,210 +135,251 @@ onMounted(async () => {
       <span v-if="!diffusion.loaded">The first image also loads the model and can take a few minutes.</span>
     </p>
 
-    <!-- Classical pipeline: bilateral filter -> k-means -> Canny outlines. -->
-    <v-row v-if="method === 'classical'" dense>
-      <v-col cols="12" sm="6">
-        <v-slider
-          :model-value="settings.sigma_color"
-          label="Smoothing"
-          min="10"
-          max="250"
-          step="5"
-          thumb-label
-          hide-details
-          :disabled="disabled"
-          @update:model-value="set('sigma_color', $event)"
-        />
-      </v-col>
-      <v-col cols="12" sm="6">
-        <v-slider
-          :model-value="settings.iterations"
-          label="Smoothing passes"
-          min="1"
-          max="5"
-          step="1"
-          show-ticks="always"
-          thumb-label
-          hide-details
-          :disabled="disabled"
-          @update:model-value="set('iterations', $event)"
-        />
-      </v-col>
-      <v-col cols="12" sm="6">
-        <v-slider
-          :model-value="settings.k_colors"
-          label="Colors"
-          min="2"
-          max="32"
-          step="1"
-          thumb-label
-          hide-details
-          :disabled="disabled"
-          @update:model-value="set('k_colors', $event)"
-        />
-      </v-col>
-      <v-col cols="12" sm="6">
-        <v-slider
-          :model-value="settings.edge_thickness"
-          label="Line thickness"
-          min="1"
-          max="5"
-          step="1"
-          show-ticks="always"
-          thumb-label
-          hide-details
-          :disabled="disabled"
-          @update:model-value="set('edge_thickness', $event)"
-        />
-      </v-col>
-      <v-col cols="12">
-        <v-range-slider
-          v-model="cannyRange"
-          label="Edge thresholds"
-          min="0"
-          max="255"
-          step="5"
-          thumb-label
-          hide-details
-          :disabled="disabled"
-        />
-      </v-col>
-    </v-row>
+    <!-- Expert view: every parameter, labelled with the technique it controls. -->
+    <v-expansion-panels variant="accordion" flat>
+      <v-expansion-panel title="Custom settings">
+        <v-expansion-panel-text>
+          <div class="d-flex justify-end">
+            <v-btn
+              :prepend-icon="mdiRestore"
+              variant="text"
+              size="small"
+              :disabled="disabled"
+              @click="resetToStyle()"
+              >Reset to style</v-btn
+            >
+          </div>
 
-    <!-- Diffusion: weights of the three adapters (paper: style 1.0, semantic 0.5, superpixel 0.7, canny 0.3). -->
-    <template v-else>
-      <v-row dense>
-        <v-col cols="12" sm="6">
-          <v-slider
-            :model-value="settings.style_weight"
-            label="Style strength"
-            min="0"
-            max="2"
-            step="0.05"
-            thumb-label
-            hide-details
-            :disabled="disabled || settings.style === 'anime'"
-            @update:model-value="set('style_weight', $event)"
-          />
-        </v-col>
-        <v-col cols="12" sm="6">
-          <v-slider
-            :model-value="settings.semantic_weight"
-            label="Photo content"
-            min="0"
-            max="1.5"
-            step="0.05"
-            thumb-label
-            hide-details
-            :disabled="disabled"
-            @update:model-value="set('semantic_weight', $event)"
-          />
-        </v-col>
-        <v-col cols="12" sm="6">
-          <v-slider
-            :model-value="settings.superpixel_weight"
-            label="Colors &amp; regions"
-            min="0"
-            max="1.5"
-            step="0.05"
-            thumb-label
-            hide-details
-            :disabled="disabled"
-            @update:model-value="set('superpixel_weight', $event)"
-          />
-        </v-col>
-        <v-col cols="12" sm="6">
-          <v-slider
-            :model-value="settings.canny_weight"
-            label="Outlines"
-            min="0"
-            max="1.5"
-            step="0.05"
-            thumb-label
-            hide-details
-            :disabled="disabled"
-            @update:model-value="set('canny_weight', $event)"
-          />
-        </v-col>
-      </v-row>
-      <v-expansion-panels variant="accordion" flat>
-        <v-expansion-panel title="Advanced">
-          <v-expansion-panel-text>
+          <!-- Classical pipeline: bilateral filter -> k-means -> Canny outlines. -->
+          <v-row v-if="method === 'classical'" dense>
+            <v-col cols="12" sm="6">
+              <v-slider
+                :model-value="settings.sigma_color"
+                label="Smoothing"
+                hint="Bilateral filter (edge-preserving)"
+                persistent-hint
+                min="10"
+                max="250"
+                step="5"
+                thumb-label
+                :disabled="disabled"
+                @update:model-value="set('sigma_color', $event)"
+              />
+            </v-col>
+            <v-col cols="12" sm="6">
+              <v-slider
+                :model-value="settings.iterations"
+                label="Smoothing passes"
+                hint="Bilateral filter, applied repeatedly"
+                persistent-hint
+                min="1"
+                max="5"
+                step="1"
+              show-ticks="always"
+                thumb-label
+                :disabled="disabled"
+                @update:model-value="set('iterations', $event)"
+              />
+            </v-col>
+            <v-col cols="12" sm="6">
+              <v-slider
+                :model-value="settings.k_colors"
+                label="Colors"
+                hint="k-means color quantization"
+                persistent-hint
+                min="2"
+                max="32"
+                step="1"
+                thumb-label
+                :disabled="disabled"
+                @update:model-value="set('k_colors', $event)"
+              />
+            </v-col>
+            <v-col cols="12" sm="6">
+              <v-slider
+                :model-value="settings.edge_thickness"
+                label="Line thickness"
+                hint="Dilation of the Canny edge mask"
+                persistent-hint
+                min="1"
+                max="5"
+                step="1"
+              show-ticks="always"
+                thumb-label
+                :disabled="disabled"
+                @update:model-value="set('edge_thickness', $event)"
+              />
+            </v-col>
+            <v-col cols="12">
+              <v-range-slider
+                v-model="cannyRange"
+                label="Edge thresholds"
+                hint="Canny hysteresis thresholds (low / high)"
+                persistent-hint
+                min="0"
+                max="255"
+                step="5"
+                thumb-label
+                :disabled="disabled"
+              />
+            </v-col>
+          </v-row>
+
+          <!-- Diffusion: denoising strength and the weights of the three adapters. -->
+          <template v-else>
             <v-row dense>
-              <v-col cols="12" sm="6">
-                <v-slider
-                  :model-value="settings.n_segments"
-                  label="Superpixels"
-                  min="100"
-                  max="2000"
-                  step="50"
-                  thumb-label
-                  hide-details
-                  :disabled="disabled"
-                  @update:model-value="set('n_segments', $event)"
-                />
-              </v-col>
-              <v-col cols="12" sm="6">
-                <v-slider
-                  :model-value="settings.superpixel_blur"
-                  label="Superpixel blur"
-                  min="0"
-                  max="10"
-                  step="0.5"
-                  thumb-label
-                  hide-details
-                  :disabled="disabled"
-                  @update:model-value="set('superpixel_blur', $event)"
-                />
-              </v-col>
-              <v-col cols="12" sm="6">
-                <v-slider
-                  :model-value="settings.steps"
-                  label="Steps"
-                  min="10"
-                  max="50"
-                  step="1"
-                  thumb-label
-                  hide-details
-                  :disabled="disabled"
-                  @update:model-value="set('steps', $event)"
-                />
-              </v-col>
-              <v-col cols="12" sm="6">
-                <v-select
-                  :model-value="settings.edge_smoothing"
-                  :items="[
-                    { value: 'bilateral', title: 'Bilateral (ours)' },
-                    { value: 'gaussian', title: 'Gaussian' },
-                    { value: 'none', title: 'None (paper)' }
-                  ]"
-                  label="Smoothing before Canny"
-                  variant="outlined"
-                  density="compact"
-                  hide-details
-                  :disabled="disabled"
-                  @update:model-value="set('edge_smoothing', $event)"
-                />
-              </v-col>
-              <v-col cols="12" sm="6">
-                <v-number-input
-                  :model-value="settings.seed"
-                  label="Seed"
-                  :min="0"
-                  :max="2147483647"
-                  variant="outlined"
-                  density="compact"
-                  control-variant="stacked"
-                  hide-details
-                  :disabled="disabled"
-                  @update:model-value="set('seed', $event ?? 0)"
-                />
-              </v-col>
+            <v-col cols="12" sm="6">
+              <v-slider
+                :model-value="settings.strength"
+                label="Transformation"
+                hint="Img2img denoising strength (1 = from noise, as in the paper)"
+                persistent-hint
+                min="0.3"
+                max="1"
+                step="0.05"
+                thumb-label
+                :disabled="disabled"
+                @update:model-value="set('strength', $event)"
+              />
+            </v-col>
+            <v-col cols="12" sm="6">
+              <v-slider
+                :model-value="settings.style_weight"
+                label="Style strength"
+                hint="LoRA weight (style adapter)"
+                persistent-hint
+                min="0"
+                max="2"
+                step="0.05"
+                thumb-label
+                :disabled="disabled || settings.style === 'anime'"
+                @update:model-value="set('style_weight', $event)"
+              />
+            </v-col>
+            <v-col cols="12" sm="6">
+              <v-slider
+                :model-value="settings.semantic_weight"
+                label="Photo content"
+                hint="IP-Adapter weight (semantic adapter, CLIP image embedding)"
+                persistent-hint
+                min="0"
+                max="1.5"
+                step="0.05"
+                thumb-label
+                :disabled="disabled"
+                @update:model-value="set('semantic_weight', $event)"
+              />
+            </v-col>
+            <v-col cols="12" sm="6">
+              <v-slider
+                :model-value="settings.superpixel_weight"
+                label="Colors &amp; regions"
+                hint="ControlNet Tile on SLIC superpixels"
+                persistent-hint
+                min="0"
+                max="1.5"
+                step="0.05"
+                thumb-label
+                :disabled="disabled"
+                @update:model-value="set('superpixel_weight', $event)"
+              />
+            </v-col>
+            <v-col cols="12" sm="6">
+              <v-slider
+                :model-value="settings.canny_weight"
+                label="Outlines"
+                hint="ControlNet Canny"
+                persistent-hint
+                min="0"
+                max="1.5"
+                step="0.05"
+                thumb-label
+                :disabled="disabled"
+                @update:model-value="set('canny_weight', $event)"
+              />
+            </v-col>
             </v-row>
-          </v-expansion-panel-text>
-        </v-expansion-panel>
-      </v-expansion-panels>
-    </template>
+            <p class="text-body-small text-medium-emphasis mt-4 mb-1">Preprocessing and sampling</p>
+            <v-row dense>
+            <v-col cols="12" sm="6">
+              <v-slider
+                :model-value="settings.n_segments"
+                label="Superpixels"
+                hint="SLIC: number of segments"
+                persistent-hint
+                min="100"
+                max="2000"
+                step="50"
+                thumb-label
+                :disabled="disabled"
+                @update:model-value="set('n_segments', $event)"
+              />
+            </v-col>
+            <v-col cols="12" sm="6">
+              <v-slider
+                :model-value="settings.superpixel_blur"
+                label="Superpixel blur"
+                hint="Gaussian blur (sigma) before ControlNet Tile"
+                persistent-hint
+                min="0"
+                max="10"
+                step="0.5"
+                thumb-label
+                :disabled="disabled"
+                @update:model-value="set('superpixel_blur', $event)"
+              />
+            </v-col>
+            <v-col cols="12" sm="6">
+              <v-slider
+                :model-value="settings.steps"
+                label="Steps"
+                hint="DPM++ 2M Karras sampling steps"
+                persistent-hint
+                min="10"
+                max="50"
+                step="1"
+                thumb-label
+                :disabled="disabled"
+                @update:model-value="set('steps', $event)"
+              />
+            </v-col>
+            <v-col cols="12" sm="6">
+              <v-select
+                :model-value="settings.edge_smoothing"
+                :items="[
+                  { value: 'bilateral', title: 'Bilateral (ours)' },
+                  { value: 'gaussian', title: 'Gaussian' },
+                  { value: 'none', title: 'None (paper)' }
+                ]"
+                label="Smoothing before Canny"
+                hint="Pre-filter that removes fine texture before edge detection"
+                persistent-hint
+                variant="outlined"
+                density="compact"
+                :disabled="disabled"
+                @update:model-value="set('edge_smoothing', $event)"
+              />
+            </v-col>
+            <v-col cols="12" sm="6">
+              <v-number-input
+                :model-value="settings.seed"
+                label="Seed"
+                hint="Starting noise; same seed = same image"
+                persistent-hint
+                :min="0"
+                :max="2147483647"
+                variant="outlined"
+                density="compact"
+                control-variant="stacked"
+                :disabled="disabled"
+                @update:model-value="set('seed', $event ?? 0)"
+              />
+            </v-col>
+            </v-row>
+          </template>
+        </v-expansion-panel-text>
+      </v-expansion-panel>
+    </v-expansion-panels>
   </div>
   <v-progress-linear v-else indeterminate color="primary" aria-label="Loading styles" />
 </template>
