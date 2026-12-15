@@ -46,7 +46,8 @@ IP_ADAPTER_VARIANTS = {
     "standard": "ip-adapter_sd15.safetensors",
     # Patch embeddings: keeps more detail of the input photo.
     "plus": "ip-adapter-plus_sd15.safetensors",
-    # Trained on face crops: our extension against the identity loss on portraits.
+    # Trained on face crops: tried against the identity loss on portraits, but in our tests
+    # it adds noisy background patterns and no better likeness -> not used (see notebook).
     "face": "ip-adapter-plus-face_sd15.safetensors",
 }
 
@@ -65,9 +66,13 @@ class CartoonStyle:
     lora_repo: str | None = None
     lora_file: str | None = None
     trigger: str = ""
+    # Recommended LoRA weight. LoRAs differ in how strongly they were trained, so one
+    # global weight is too weak for some styles and too strong for others.
+    weight: float = 1.0
 
 
 # Add further styles here; each LoRA is loaded once and switched per request.
+# All LoRAs are SD 1.5 LoRAs from Hugging Face (own licenses, fine for the university project).
 STYLES = {
     # Base model only: MeinaMix's own anime look (= "style adapter removed").
     "anime": CartoonStyle(label="Anime (MeinaMix, ohne LoRA)"),
@@ -77,34 +82,85 @@ STYLES = {
         lora_file="StudioGhibliRedmond-15V-LiberteRedmond-StdGBRedmAF-StudioGhibli.safetensors",
         trigger="Studio Ghibli, StdGBRedmAF",
     ),
+    "aquarell": CartoonStyle(
+        label="Aquarell",
+        lora_repo="brushpenbob/watercolor-3-0",
+        lora_file="Watercolorepoch_10.safetensors",
+        # No trigger word was published; the LoRA reacts to the plain style description.
+        trigger="watercolor painting, watercolor",
+        # Strong LoRA: at 1.0 it already dissolves outlines.
+        weight=0.7,
+    ),
+    "comic": CartoonStyle(
+        label="Comic",
+        lora_repo="brushpenbob/sunday-comics",
+        lora_file=(
+            "Cartoon dreamlookai_stable-diffusion-v1-5_lora_step_15200_db_99bda73a_ckp_582162e4"
+            ".safetensors"
+        ),
+        trigger="Evang, comic strip",
+        weight=1.4,
+    ),
+    "cartoon": CartoonStyle(
+        label="Cute Cartoon",
+        lora_repo="artificialguybr/cutecartoon-redmond-1-5v-cute-cartoon-lora-for-liberteredmond-sd-1-5",
+        lora_file="CuteCartoon15V-LiberteRedmodModel-Cartoon-CuteCartoonAF.safetensors",
+        trigger="CuteCartoonAF, cute cartoon",
+        # At 1.4 it adds decorative rays and splashes to plain backgrounds.
+        weight=1.2,
+    ),
 }
 
 
 @dataclass(frozen=True)
 class DiffusionParams:
-    """All knobs of the diffusion pipeline. Defaults follow the paper."""
+    """All knobs of the diffusion pipeline.
+
+    Adapter weights follow the paper. The preprocessing defaults are our tuned values
+    (see PAPER_PARAMS for the exact paper setup and the notebook for the comparison).
+    """
 
     style: str = "ghibli"
     prompt: str = ""  # optional description of the image content
+    # Appended to NEGATIVE_PROMPT. Against extra people the model invents in busy scenes
+    # (dark, cluttered windows are read as passengers).
+    negative_prompt: str = "crowd, many people"
     # Adapter weights (paper, Sec. 4.7.3): style 1.0, semantic 0.5, superpixel : canny = 0.7 : 0.3.
-    style_weight: float = 1.0
+    # style_weight None = the recommended weight of the chosen style (CartoonStyle.weight).
+    style_weight: float | None = None
     semantic_weight: float = 0.5
     superpixel_weight: float = 0.7
     canny_weight: float = 0.3
     # Preprocessing for the color-structure adapter.
-    n_segments: int = 400
+    # More segments keep small far-away regions apart -> depth of the scene survives.
+    n_segments: int = 800
     compactness: float = 10.0
-    canny_low: int = 100
-    canny_high: int = 200
+    # Gaussian blur (sigma in px) on the superpixel image. ControlNet Tile was trained on
+    # blurred images; hard mosaic borders are otherwise redrawn as bricks or tiles.
+    superpixel_blur: float = 4.0
+    canny_low: int = 150
+    canny_high: int = 300
     # Smoothing before Canny: "none" (paper), "gaussian" or "bilateral" (edge-preserving).
     # Removes fine texture (cobblestones, knitwear) so only the important outlines remain.
-    edge_smoothing: str = "none"
+    edge_smoothing: str = "bilateral"
     smoothing_passes: int = 2
     # Sampling.
     steps: int = 25
     guidance_scale: float = 7.0
     seed: int = 42
     max_side: int = 768
+
+
+# Exact setup of the paper (no smoothing, 400 superpixels, Canny 100/200, LoRA weight 1.0).
+PAPER_PARAMS = DiffusionParams(
+    negative_prompt="",
+    style_weight=1.0,
+    n_segments=400,
+    superpixel_blur=0.0,
+    canny_low=100,
+    canny_high=200,
+    edge_smoothing="none",
+)
 
 
 def resize_for_sd(img: np.ndarray, max_side: int = 768) -> np.ndarray:
@@ -179,6 +235,8 @@ def preprocess(img: np.ndarray, params: DiffusionParams = DiffusionParams()) -> 
     """All condition images for one photo, as BGR arrays of the same size."""
     resized = resize_for_sd(img, params.max_side)
     superpixels, labels = superpixel_image(resized, params.n_segments, params.compactness)
+    if params.superpixel_blur > 0:
+        superpixels = cv2.GaussianBlur(superpixels, (0, 0), params.superpixel_blur)
     return {
         "input": resized,
         "superpixel": superpixels,
@@ -303,10 +361,12 @@ class CartoonDiffusion:
             self.pipe.to(self.device)
         self.ip_adapter_variant = variant
 
-    def _activate_style(self, style_key: str, weight: float) -> CartoonStyle:
+    def _activate_style(self, style_key: str, weight: float | None) -> CartoonStyle:
         if style_key not in self.styles:
             raise ValueError(f"Unknown style {style_key!r}; available: {list(self.styles)}")
         style = self.styles[style_key]
+        if weight is None:
+            weight = style.weight
         if not self.loaded_loras:
             return style
         if style.lora_repo and weight > 0:
@@ -330,7 +390,7 @@ class CartoonDiffusion:
         generator = self._torch.Generator("cpu").manual_seed(params.seed)
         result = self.pipe(
             prompt=build_prompt(style, params.prompt),
-            negative_prompt=NEGATIVE_PROMPT,
+            negative_prompt=", ".join(p for p in (NEGATIVE_PROMPT, params.negative_prompt) if p),
             image=[to_pil(steps["superpixel"]), to_pil(steps["canny"])],
             controlnet_conditioning_scale=[params.superpixel_weight, params.canny_weight],
             ip_adapter_image=to_pil(steps["input"]),
