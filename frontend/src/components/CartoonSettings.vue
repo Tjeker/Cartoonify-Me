@@ -1,20 +1,24 @@
 <script setup>
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch, watchEffect } from 'vue'
 import { mdiRestore } from '@mdi/js'
 import { fetchCartoonOptions } from '../api'
 
 // The parent owns both values: v-model:method and v-model:settings.
 const method = defineModel('method', { type: String, default: 'classical' })
 const settings = defineModel('settings', { type: Object, required: true })
+// Read-only for the parent: a short label of the current choice, used to name result variants.
+const summary = defineModel('summary', { type: String, default: '' })
 const props = defineProps({ disabled: { type: Boolean, default: false } })
 
 const options = ref(null)
 const loadError = ref('')
 
 const CLASSICAL_LABELS = { soft: 'Soft', klassisch: 'Classic comic', poster: 'Poster' }
+const METHOD_LABELS = { classical: 'Classical', diffusion: 'Diffusion', whitebox: 'White-box GAN' }
 
 const styleItems = computed(() => {
   if (!options.value) return []
+  if (method.value === 'whitebox') return []
   if (method.value === 'classical') {
     return Object.keys(options.value.classical.styles).map((key) => ({
       value: key,
@@ -28,6 +32,17 @@ const styleItems = computed(() => {
 })
 
 const diffusion = computed(() => options.value?.diffusion)
+const whitebox = computed(() => options.value?.whitebox)
+
+watchEffect(() => {
+  if (!options.value) return
+  const style = styleItems.value.find((item) => item.value === settings.value.style)
+  const detail =
+    method.value === 'whitebox'
+      ? 'Strength ' + Number(settings.value.strength ?? 1).toFixed(1)
+      : style?.title
+  summary.value = [METHOD_LABELS[method.value], detail].filter(Boolean).join(' · ')
+})
 
 // After the first finished diffusion request the server keeps the model loaded.
 watch(
@@ -41,6 +56,7 @@ watch(
 
 // A style is a preset: choosing it resets every slider to the values of that style.
 function presetFor(currentMethod, style) {
+  if (currentMethod === 'whitebox') return { ...whitebox.value.defaults }
   if (currentMethod === 'classical') {
     const preset = options.value.classical.styles[style]
     return {
@@ -68,7 +84,10 @@ function resetToStyle(style = settings.value.style) {
 function changeMethod(value) {
   if (!value || value === method.value) return
   method.value = value
-  const style = value === 'classical' ? options.value.classical.default : diffusion.value.defaults.style
+  const style = {
+    classical: options.value.classical.default,
+    diffusion: diffusion.value.defaults.style
+  }[value]
   settings.value = presetFor(value, style)
 }
 
@@ -113,8 +132,10 @@ onMounted(async () => {
       >
         <v-btn value="classical">Classical</v-btn>
         <v-btn value="diffusion" :disabled="!diffusion.available">Diffusion</v-btn>
+        <v-btn value="whitebox" :disabled="!whitebox.available">White-box GAN</v-btn>
       </v-btn-toggle>
       <v-select
+        v-if="method !== 'whitebox'"
         :model-value="settings.style"
         :items="styleItems"
         label="Style"
@@ -127,11 +148,14 @@ onMounted(async () => {
       />
     </div>
 
-    <p v-if="!diffusion.available" class="text-body-small text-medium-emphasis">
+    <p v-if="method === 'whitebox'" class="text-body-small text-medium-emphasis">
+      Pretrained White-box Cartoonization GAN (Wang &amp; Yu, 2020); one fixed style, no prompt.
+    </p>
+    <p v-else-if="!diffusion.available" class="text-body-small text-medium-emphasis">
       Diffusion is not installed on this server (needs torch and diffusers).
     </p>
     <p v-else-if="method === 'diffusion'" class="text-body-small text-medium-emphasis">
-      Runs on {{ diffusion.device.toUpperCase() }}, about 10 s per image on a GPU.
+      Runs on {{ diffusion.device.toUpperCase() }}, about 5 s per image on a GPU.
       <span v-if="!diffusion.loaded">The first image also loads the model and can take a few minutes.</span>
     </p>
 
@@ -150,8 +174,26 @@ onMounted(async () => {
             >
           </div>
 
+          <!-- White-box: generator output, then a guided filter removes its artifacts. -->
+          <v-row v-if="method === 'whitebox'" dense>
+            <v-col cols="12" sm="6">
+              <v-slider
+                :model-value="settings.strength"
+                label="Strength"
+                hint="Blend of raw generator output (0) and guided-filter result (1)"
+                persistent-hint
+                min="0"
+                max="1"
+                step="0.1"
+                thumb-label
+                :disabled="disabled"
+                @update:model-value="set('strength', $event)"
+              />
+            </v-col>
+          </v-row>
+
           <!-- Classical pipeline: bilateral filter -> k-means -> Canny outlines. -->
-          <v-row v-if="method === 'classical'" dense>
+          <v-row v-else-if="method === 'classical'" dense>
             <v-col cols="12" sm="6">
               <v-slider
                 :model-value="settings.sigma_color"

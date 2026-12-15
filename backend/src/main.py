@@ -1,8 +1,9 @@
 """Start the local backend with: python src/main.py (from backend/)."""
 
+import subprocess
 import threading
 from dataclasses import asdict, fields
-from typing import Literal
+from typing import Annotated, Literal
 
 import uvicorn
 from fastapi import FastAPI, Form, HTTPException, UploadFile
@@ -12,17 +13,35 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 
 import classical
 import diffusion
+import whitebox_processing
 from image_processing import (
     CLASSICAL_MAX_SIDE,
     encode_png,
     limit_size,
     process_image_blur,
+    process_image_whitebox,
     read_image_bgr,
 )
 
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 INVALID_IMAGE = "Upload a valid JPEG, PNG, WebP, GIF, BMP, or TIFF image with at most 20 million pixels."
 app = FastAPI(title="Media Processing API")
+
+
+@app.post(
+    "/apply-whitebox",
+    response_class=Response,
+    responses={200: {"content": {"image/png": {}}, "description": "Cartoonized PNG"}},
+)
+def apply_whitebox(
+    file: UploadFile,
+    delta: Annotated[float, Form(ge=0, le=1)] = 1.0,
+) -> Response:
+    data = file.file.read()
+    image_bytes = process_image_whitebox(data, delta)
+    return Response(
+        image_bytes, media_type="image/png", headers={"Cache-Control": "no-store"}
+    )
 
 
 # Vite forwards the frontend's /api/apply-blur request here as /apply-blur.
@@ -93,6 +112,13 @@ class DiffusionSettings(BaseModel):
         return diffusion.DiffusionParams(**self.model_dump())
 
 
+class WhiteboxSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    # Blend between the raw generator output (0) and the guided-filtered result (1).
+    strength: float = Field(1.0, ge=0, le=1)
+
+
 def parse_settings(model: type[BaseModel], raw: str) -> BaseModel:
     """The sliders arrive as one JSON form field next to the uploaded file."""
     try:
@@ -127,6 +153,11 @@ def diffusion_available() -> tuple[bool, str]:
     return True, diffusion.pick_device()[0]
 
 
+def whitebox_available() -> bool:
+    """White-box runs in its own TensorFlow runtime, installed by backend/setup_whitebox.py."""
+    return whitebox_processing.WHITEBOX_PYTHON.exists() and whitebox_processing.WHITEBOX_MODEL.exists()
+
+
 def get_model() -> diffusion.CartoonDiffusion:
     global _model
     if _model is None:
@@ -153,6 +184,10 @@ def styles() -> dict:
                 for key, s in diffusion.STYLES.items()
             },
             "defaults": {f: defaults[f] for f in DiffusionSettings.model_fields if f in defaults},
+        },
+        "whitebox": {
+            "available": whitebox_available(),
+            "defaults": WhiteboxSettings().model_dump(),
         },
     }
 
@@ -181,6 +216,23 @@ def cartoonify_diffusion(file: UploadFile, settings: str = Form("{}")) -> Respon
             # CUDA out of memory and similar GPU errors are RuntimeErrors in PyTorch.
             raise HTTPException(500, f"Diffusion failed: {exc}".splitlines()[0][:300]) from exc
     return Response(encode_png(result), media_type="image/png")
+
+
+@app.post("/cartoonify/whitebox")
+def cartoonify_whitebox(file: UploadFile, settings: str = Form("{}")) -> Response:
+    """Pretrained White-box Cartoonization GAN (Wang & Yu, CVPR 2020)."""
+    params = parse_settings(WhiteboxSettings, settings)
+    if not whitebox_available():
+        raise HTTPException(503, "White-box is not installed on this server (run backend/setup_whitebox.py).")
+    if file.size is not None and file.size > MAX_UPLOAD_BYTES:
+        raise HTTPException(413, "Images must be 10 MiB or smaller.")
+    try:
+        image_bytes = process_image_whitebox(file.file.read(), params.strength)
+    except subprocess.CalledProcessError as exc:
+        raise HTTPException(400, INVALID_IMAGE) from exc
+    except subprocess.TimeoutExpired as exc:
+        raise HTTPException(500, "White-box took too long.") from exc
+    return Response(image_bytes, media_type="image/png")
 
 
 # Fields of the dataclasses and the request models must stay in sync.

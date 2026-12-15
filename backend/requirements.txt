@@ -2,7 +2,8 @@ fastapi==0.143.1
 uvicorn==0.54.0
 pillow==12.3.0
 python-multipart==0.0.32
-# Cartoonify pipelines (classical + diffusion preprocessing).
+# Cartoonify pipelines (classical, diffusion preprocessing, White-box post-processing).
+# opencv-python already contains everything of opencv-python-headless; never install both.
 opencv-python==4.12.0.88
 numpy==2.2.6
 scikit-image==0.26.0

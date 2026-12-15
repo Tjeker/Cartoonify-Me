@@ -1,0 +1,8 @@
+# Isolated Python 3.7 runtime for the unmodified upstream inference code.
+tensorflow==1.13.1
+numpy==1.18.5
+opencv-python==4.5.5.64
+protobuf==3.20.3
+gast==0.2.2
+h5py==2.10.0
+tqdm==4.67.1

@@ -132,8 +132,9 @@ export async function fetchCartoonOptions() {
   return data
 }
 
-// Diffusion runs ~10 s per image on a GPU, but the first request also loads the model (minutes).
-const CARTOON_TIMEOUTS = { classical: 60_000, diffusion: 600_000 }
+// Diffusion runs ~5 s per image on a GPU, but the first request also loads the model (minutes).
+// White-box starts its own TensorFlow process for every new photo.
+const CARTOON_TIMEOUTS = { classical: 60_000, diffusion: 600_000, whitebox: 180_000 }
 
 export async function cartoonifyImage(method, blob, filename, settings, signal) {
   // The sliders travel as one JSON field next to the file; the backend validates every value.
