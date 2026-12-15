@@ -1,24 +1,28 @@
 <script setup>
 import { onBeforeUnmount, ref, watch } from 'vue'
 import { mdiClose, mdiUpload } from '@mdi/js'
-import { applyImageBlur, downloadPhoto, processingErrorMessage } from '../api'
+import { cartoonifyImage, downloadPhoto, processingErrorMessage } from '../api'
 import { MAX_UPLOAD_BYTES } from '../config'
 import { addLocalPhoto, store } from '../store'
+import CartoonSettings from './CartoonSettings.vue'
 import PhotoPreview from './PhotoPreview.vue'
 
 // ref() creates a value Vue tracks: use .value in JavaScript, but not in the template.
 const fileInput = ref(null)
-const blurredImage = ref('')
-const showBlurred = ref(false)
+const cartoonImage = ref('')
+const showCartoon = ref(false)
 const isLoading = ref(false)
 const errorMessage = ref('')
+// Chosen pipeline and its slider values; CartoonSettings fills them with the style defaults.
+const method = ref('classical')
+const settings = ref({})
 let pendingRequest
 
 // Discard the previous result and release its temporary browser URL.
-function clearBlur() {
-  if (blurredImage.value) URL.revokeObjectURL(blurredImage.value)
-  blurredImage.value = ''
-  showBlurred.value = false
+function clearCartoon() {
+  if (cartoonImage.value) URL.revokeObjectURL(cartoonImage.value)
+  cartoonImage.value = ''
+  showCartoon.value = false
 }
 
 function cancelProcessing() {
@@ -32,7 +36,7 @@ watch(
   () => store.selectedImage,
   () => {
     cancelProcessing()
-    clearBlur()
+    clearCartoon()
     errorMessage.value = ''
   },
   { flush: 'sync' }
@@ -40,7 +44,7 @@ watch(
 
 onBeforeUnmount(() => {
   cancelProcessing()
-  clearBlur()
+  clearCartoon()
 })
 
 // Check uploads before adding them to the shared photo list.
@@ -57,7 +61,7 @@ function handleImageUpload(file) {
   addLocalPhoto(file)
 }
 
-async function applyBlur() {
+async function applyCartoon() {
   const image = store.selectedImage
   if (!image || isLoading.value) return
   const controller = new AbortController()
@@ -77,12 +81,18 @@ async function applyBlur() {
       errorMessage.value = 'The original image exceeds the 10 MiB upload limit.'
       return
     }
-    // Send the image to Python, then turn the returned PNG bytes into a displayable URL.
-    const result = await applyImageBlur(blob, image.name, controller.signal)
+    // Send the image and the slider values to Python, then show the returned PNG.
+    const result = await cartoonifyImage(
+      method.value,
+      blob,
+      image.name,
+      settings.value,
+      controller.signal
+    )
     if (controller.signal.aborted || store.selectedImage !== image) return
-    clearBlur()
-    blurredImage.value = URL.createObjectURL(result)
-    showBlurred.value = true
+    clearCartoon()
+    cartoonImage.value = URL.createObjectURL(result)
+    showCartoon.value = true
   } catch (error) {
     if (!controller.signal.aborted) {
       const message = await processingErrorMessage(error)
@@ -98,10 +108,10 @@ async function applyBlur() {
 </script>
 
 <template>
-  <v-container tag="section" class="d-flex align-center justify-center fill-height" aria-labelledby="blur-title">
+  <v-container tag="section" class="d-flex align-center justify-center fill-height" aria-labelledby="cartoon-title">
     <v-card width="100%" max-width="850" class="pa-4" elevation="1">
       <v-card-title>
-        <h2 id="blur-title" class="my-0 text-headline">Image Blur</h2>
+        <h2 id="cartoon-title" class="my-0 text-headline">Cartoonify Me</h2>
       </v-card-title>
       <v-card-text>
         <p class="mb-4">Upload an image or select a photo from the gallery.</p>
@@ -113,11 +123,11 @@ async function applyBlur() {
             <v-sheet color="background" rounded border class="position-relative overflow-hidden">
               <!-- Keep both previews mounted: v-show only hides them, avoiding reloads and flashes. -->
               <PhotoPreview
-v-if="store.selectedImage" v-show="!showBlurred" :image="store.selectedImage" :height="300"
+v-if="store.selectedImage" v-show="!showCartoon" :image="store.selectedImage" :height="300"
                 :size="720" />
               <v-img
-v-if="blurredImage" v-show="showBlurred" :src="blurredImage" :transition="false" eager
-                alt="Blurred image" :height="300" width="100%" />
+v-if="cartoonImage" v-show="showCartoon" :src="cartoonImage" :transition="false" eager
+                alt="Cartoonified image" :height="300" width="100%" />
               <v-sheet
 v-if="!store.selectedImage" tag="button" type="button" height="300" width="100%"
                 color="background" class="d-flex align-center justify-center" aria-label="Choose an image"
@@ -142,12 +152,15 @@ ref="fileInput" :model-value="store.selectedImage?.file || null" label="Choose i
               @update:model-value="handleImageUpload" />
             <v-btn
 :prepend-icon="mdiUpload" color="primary" block :disabled="!store.selectedImage || isLoading"
-              :loading="isLoading" @click="applyBlur">Apply Blur</v-btn>
+              :loading="isLoading" @click="applyCartoon">Cartoonify</v-btn>
             <v-switch
-v-if="blurredImage" v-model="showBlurred" label="Show blurred image" color="primary"
+v-if="cartoonImage" v-model="showCartoon" label="Show cartoon" color="primary"
               hide-details />
           </v-col>
         </v-row>
+        <!-- Pipeline, style and sliders; changes apply on the next click on "Cartoonify". -->
+        <v-divider class="my-4" />
+        <CartoonSettings v-model:method="method" v-model:settings="settings" :disabled="isLoading" />
       </v-card-text>
     </v-card>
   </v-container>

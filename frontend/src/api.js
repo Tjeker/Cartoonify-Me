@@ -126,6 +126,28 @@ export async function applyImageBlur(blob, filename, signal) {
   return data
 }
 
+// Available styles, default slider values and whether the server can run diffusion.
+export async function fetchCartoonOptions() {
+  const { data } = await axios.get(API_URL + '/styles', { timeout: 10_000 })
+  return data
+}
+
+// Diffusion runs ~10 s per image on a GPU, but the first request also loads the model (minutes).
+const CARTOON_TIMEOUTS = { classical: 60_000, diffusion: 600_000 }
+
+export async function cartoonifyImage(method, blob, filename, settings, signal) {
+  // The sliders travel as one JSON field next to the file; the backend validates every value.
+  const formData = new FormData()
+  formData.append('file', blob, filename)
+  formData.append('settings', JSON.stringify(settings))
+  const { data } = await axios.post(API_URL + '/cartoonify/' + method, formData, {
+    responseType: 'blob',
+    timeout: CARTOON_TIMEOUTS[method],
+    signal
+  })
+  return data
+}
+
 export async function processingErrorMessage(error) {
   // Successful responses are image bytes, but failed requests may contain a JSON error.
   let data = error.response?.data
