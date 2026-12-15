@@ -81,6 +81,8 @@ STYLES = {
         lora_repo="artificialguybr/studioghibli-redmond-1-5v-studio-ghibli-lora-for-liberteredmond-sd-1-5",
         lora_file="StudioGhibliRedmond-15V-LiberteRedmond-StdGBRedmAF-StudioGhibli.safetensors",
         trigger="Studio Ghibli, StdGBRedmAF",
+        # Image-to-image keeps much of the photo; 1.2 makes the flat cel shading visible.
+        weight=1.2,
     ),
     "aquarell": CartoonStyle(
         label="Aquarell",
@@ -106,8 +108,8 @@ STYLES = {
         lora_repo="artificialguybr/cutecartoon-redmond-1-5v-cute-cartoon-lora-for-liberteredmond-sd-1-5",
         lora_file="CuteCartoon15V-LiberteRedmodModel-Cartoon-CuteCartoonAF.safetensors",
         trigger="CuteCartoonAF, cute cartoon",
-        # At 1.4 it adds decorative rays and splashes; at 1.2 faces still turned into anime faces.
-        weight=0.8,
+        # At 1.4 it adds decorative rays and splashes; 1.2 with image-to-image keeps faces.
+        weight=1.2,
     ),
 }
 
@@ -129,9 +131,10 @@ class DiffusionParams:
     # style_weight None = the recommended weight of the chosen style (CartoonStyle.weight).
     style_weight: float | None = None
     semantic_weight: float = 0.5
-    # Ours: stronger structure guidance (1.0 / 0.7). With the paper's 0.7 / 0.3, faces in
-    # portraits and group photos were redrawn as generic anime faces.
-    superpixel_weight: float = 1.0
+    # Ours: with image-to-image (strength below) the photo itself already fixes colors and
+    # regions, so ControlNet Tile drops to 0.4. At 1.0 it locked the image so firmly that all
+    # styles looked alike. Canny stays high (0.7) to keep faces and outlines in place.
+    superpixel_weight: float = 0.4
     canny_weight: float = 0.7
     # Preprocessing for the color-structure adapter.
     # More segments keep small far-away regions apart -> depth of the scene survives.
@@ -150,8 +153,9 @@ class DiffusionParams:
     # only the adapters carry the photo, so faces are redrawn in the model's anime scheme.
     # < 1.0 = image-to-image: start from the noised photo itself, so identity, lighting and
     # colors survive; lower values stay closer to the photo, higher ones change more.
-    # Ours: 0.75 keeps people recognizable and still changes texture and colors clearly.
-    strength: float = 0.75
+    # Ours: 0.5 ("Subtle" in the app). Faces in group photos and selfies stay recognizable
+    # only up to about 0.5; at 0.65 / 0.8 the style is stronger but faces turn into anime faces.
+    strength: float = 0.5
     # Sampling.
     steps: int = 25
     guidance_scale: float = 7.0

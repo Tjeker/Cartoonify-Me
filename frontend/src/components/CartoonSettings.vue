@@ -14,6 +14,13 @@ const options = ref(null)
 const loadError = ref('')
 
 const CLASSICAL_LABELS = { soft: 'Soft', klassisch: 'Classic comic', poster: 'Poster' }
+// Diffusion intensity = img2img strength. Below ~0.55 the people in a photo stay
+// recognizable; above it the anime base model redraws faces in its own scheme.
+const INTENSITIES = [
+  { value: 0.5, title: 'Subtle' },
+  { value: 0.65, title: 'Medium' },
+  { value: 0.8, title: 'Strong' }
+]
 const METHOD_LABELS = { classical: 'Classical', diffusion: 'Diffusion', whitebox: 'White-box GAN' }
 
 const styleItems = computed(() => {
@@ -41,7 +48,12 @@ watchEffect(() => {
     method.value === 'whitebox'
       ? 'Strength ' + Number(settings.value.strength ?? 1).toFixed(1)
       : style?.title
-  summary.value = [METHOD_LABELS[method.value], detail].filter(Boolean).join(' · ')
+  const intensity =
+    method.value === 'diffusion'
+      ? INTENSITIES.find((item) => item.value === settings.value.strength)?.title ||
+        'Transformation ' + settings.value.strength
+      : ''
+  summary.value = [METHOD_LABELS[method.value], detail, intensity].filter(Boolean).join(' · ')
 })
 
 // After the first finished diffusion request the server keeps the model loaded.
@@ -146,6 +158,23 @@ onMounted(async () => {
         :disabled="disabled"
         @update:model-value="resetToStyle"
       />
+    </div>
+
+    <!-- Diffusion only: how far the result may move away from the photo. -->
+    <div v-if="method === 'diffusion'" class="d-flex flex-wrap align-center ga-3">
+      <span class="text-body-medium">Intensity</span>
+      <v-btn-toggle
+        :model-value="settings.strength"
+        color="primary"
+        variant="outlined"
+        density="comfortable"
+        divided
+        :disabled="disabled"
+        @update:model-value="set('strength', $event ?? settings.strength)"
+      >
+        <v-btn v-for="item in INTENSITIES" :key="item.value" :value="item.value">{{ item.title }}</v-btn>
+      </v-btn-toggle>
+      <span class="text-body-small text-medium-emphasis">Subtle keeps people recognizable.</span>
     </div>
 
     <p v-if="method === 'whitebox'" class="text-body-small text-medium-emphasis">
@@ -274,7 +303,7 @@ onMounted(async () => {
               <v-slider
                 :model-value="settings.strength"
                 label="Transformation"
-                hint="Img2img denoising strength (1 = from noise, as in the paper)"
+                hint="Img2img strength: lower stays closer to the photo; 1 = from noise as in the paper (faces get lost)"
                 persistent-hint
                 min="0.3"
                 max="1"

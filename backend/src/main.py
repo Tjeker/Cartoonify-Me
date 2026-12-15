@@ -89,14 +89,14 @@ class DiffusionSettings(BaseModel):
     style: str = "ghibli"
     style_weight: float | None = Field(None, ge=0, le=2)
     semantic_weight: float = Field(0.5, ge=0, le=1.5)
-    superpixel_weight: float = Field(1.0, ge=0, le=1.5)
+    superpixel_weight: float = Field(0.4, ge=0, le=1.5)
     canny_weight: float = Field(0.7, ge=0, le=1.5)
     n_segments: int = Field(800, ge=50, le=3000)
     superpixel_blur: float = Field(4.0, ge=0, le=15)
     edge_smoothing: Literal["none", "gaussian", "bilateral"] = "bilateral"
     canny_low: int = Field(150, ge=0, le=255)
     canny_high: int = Field(300, ge=0, le=500)
-    strength: float = Field(0.75, ge=0.1, le=1.0)
+    strength: float = Field(0.5, ge=0.1, le=1.0)
     steps: int = Field(25, ge=5, le=50)
     guidance_scale: float = Field(7.0, ge=1, le=15)
     seed: int = Field(42, ge=0, le=2**31 - 1)
