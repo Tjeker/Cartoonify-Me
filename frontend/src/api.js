@@ -126,6 +126,19 @@ export async function applyImageBlur(blob, filename, signal) {
   return data
 }
 
+export async function applyImageWhitebox(blob, filename, delta, signal) {
+  // FormData sends a file upload; the backend expects its field to be named "file".
+  const formData = new FormData()
+  formData.append('file', blob, filename)
+  formData.append('delta', String(delta))
+  const { data } = await axios.post(API_URL + '/apply-whitebox', formData, {
+    responseType: 'blob',
+    timeout: 180_000,
+    signal
+  })
+  return data
+}
+
 export async function processingErrorMessage(error) {
   // Successful responses are image bytes, but failed requests may contain a JSON error.
   let data = error.response?.data
