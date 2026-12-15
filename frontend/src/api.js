@@ -126,6 +126,19 @@ export async function applyImageBlur(blob, filename, signal) {
   return data
 }
 
+export async function applyImageWhitebox(blob, filename, delta, signal) {
+  // FormData sends a file upload; the backend expects its field to be named "file".
+  const formData = new FormData()
+  formData.append('file', blob, filename)
+  formData.append('delta', String(delta))
+  const { data } = await axios.post(API_URL + '/apply-whitebox', formData, {
+    responseType: 'blob',
+    timeout: 180_000,
+    signal
+  })
+  return data
+}
+
 // Available styles, default slider values and whether the server can run diffusion.
 export async function fetchCartoonOptions() {
   const { data } = await axios.get(API_URL + '/styles', { timeout: 10_000 })
@@ -133,8 +146,7 @@ export async function fetchCartoonOptions() {
 }
 
 // Diffusion runs ~5 s per image on a GPU, but the first request also loads the model (minutes).
-// White-box starts its own TensorFlow process for every new photo.
-const CARTOON_TIMEOUTS = { classical: 60_000, diffusion: 600_000, whitebox: 180_000 }
+const CARTOON_TIMEOUTS = { classical: 60_000, diffusion: 600_000 }
 
 export async function cartoonifyImage(method, blob, filename, settings, signal) {
   // The sliders travel as one JSON field next to the file; the backend validates every value.

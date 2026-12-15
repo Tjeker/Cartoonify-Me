@@ -1,17 +1,20 @@
 <script setup>
-import { computed, onMounted, ref, watch, watchEffect } from 'vue'
+import { computed, watch, watchEffect } from 'vue'
 import { mdiRestore } from '@mdi/js'
-import { fetchCartoonOptions } from '../api'
 
-// The parent owns both values: v-model:method and v-model:settings.
-const method = defineModel('method', { type: String, default: 'classical' })
+// Settings for our two pipelines (classical, diffusion). The method itself is chosen in the
+// "Method" dropdown of MainComponent; this component is used twice:
+//   section="quick":  style (+ intensity for diffusion), next to the method dropdown
+//   section="custom": every parameter in an expandable panel below the image
 const settings = defineModel('settings', { type: Object, required: true })
 // Read-only for the parent: a short label of the current choice, used to name result variants.
 const summary = defineModel('summary', { type: String, default: '' })
-const props = defineProps({ disabled: { type: Boolean, default: false } })
-
-const options = ref(null)
-const loadError = ref('')
+const props = defineProps({
+  method: { type: String, required: true },
+  options: { type: Object, required: true },
+  section: { type: String, default: 'quick' },
+  disabled: { type: Boolean, default: false }
+})
 
 const CLASSICAL_LABELS = { soft: 'Soft', klassisch: 'Classic comic', poster: 'Poster' }
 // Diffusion intensity = img2img strength. Below ~0.55 the people in a photo stay
@@ -21,56 +24,27 @@ const INTENSITIES = [
   { value: 0.65, title: 'Medium' },
   { value: 0.8, title: 'Strong' }
 ]
-const METHOD_LABELS = { classical: 'Classical', diffusion: 'Diffusion', whitebox: 'White-box GAN' }
+const METHOD_LABELS = { classical: 'Classical', diffusion: 'Diffusion' }
+
+const diffusion = computed(() => props.options.diffusion)
 
 const styleItems = computed(() => {
-  if (!options.value) return []
-  if (method.value === 'whitebox') return []
-  if (method.value === 'classical') {
-    return Object.keys(options.value.classical.styles).map((key) => ({
+  if (props.method === 'classical') {
+    return Object.keys(props.options.classical.styles).map((key) => ({
       value: key,
       title: CLASSICAL_LABELS[key] || key
     }))
   }
-  return Object.entries(options.value.diffusion.styles).map(([key, style]) => ({
+  return Object.entries(diffusion.value.styles).map(([key, style]) => ({
     value: key,
     title: style.label
   }))
 })
 
-const diffusion = computed(() => options.value?.diffusion)
-const whitebox = computed(() => options.value?.whitebox)
-
-watchEffect(() => {
-  if (!options.value) return
-  const style = styleItems.value.find((item) => item.value === settings.value.style)
-  const detail =
-    method.value === 'whitebox'
-      ? 'Strength ' + Number(settings.value.strength ?? 1).toFixed(1)
-      : style?.title
-  const intensity =
-    method.value === 'diffusion'
-      ? INTENSITIES.find((item) => item.value === settings.value.strength)?.title ||
-        'Transformation ' + settings.value.strength
-      : ''
-  summary.value = [METHOD_LABELS[method.value], detail, intensity].filter(Boolean).join(' · ')
-})
-
-// After the first finished diffusion request the server keeps the model loaded.
-watch(
-  () => props.disabled,
-  (busy, wasBusy) => {
-    if (wasBusy && !busy && method.value === 'diffusion' && diffusion.value) {
-      diffusion.value.loaded = true
-    }
-  }
-)
-
 // A style is a preset: choosing it resets every slider to the values of that style.
-function presetFor(currentMethod, style) {
-  if (currentMethod === 'whitebox') return { ...whitebox.value.defaults }
-  if (currentMethod === 'classical') {
-    const preset = options.value.classical.styles[style]
+function presetFor(method, style) {
+  if (method === 'classical') {
+    const preset = props.options.classical.styles[style]
     return {
       style,
       sigma_color: preset.sigma_color,
@@ -90,17 +64,11 @@ function presetFor(currentMethod, style) {
 }
 
 function resetToStyle(style = settings.value.style) {
-  settings.value = presetFor(method.value, style)
+  settings.value = presetFor(props.method, style)
 }
 
-function changeMethod(value) {
-  if (!value || value === method.value) return
-  method.value = value
-  const style = {
-    classical: options.value.classical.default,
-    diffusion: diffusion.value.defaults.style
-  }[value]
-  settings.value = presetFor(value, style)
+function set(key, value) {
+  settings.value = { ...settings.value, [key]: value }
 }
 
 // Range slider for the two Canny thresholds (low <= high).
@@ -111,84 +79,69 @@ const cannyRange = computed({
   }
 })
 
-function set(key, value) {
-  settings.value = { ...settings.value, [key]: value }
-}
+if (props.section === 'quick') {
+  // New method in the dropdown: start from its default style, unless the settings already
+  // belong to it (a restored variant brings its own settings).
+  watch(
+    () => props.method,
+    (method) => {
+      if (!styleItems.value.some((item) => item.value === settings.value.style)) {
+        resetToStyle(method === 'classical' ? props.options.classical.default : diffusion.value.defaults.style)
+      }
+    },
+    { immediate: true }
+  )
 
-onMounted(async () => {
-  try {
-    options.value = await fetchCartoonOptions()
-    // Start with the classical pipeline: it works on every machine, also without a GPU.
-    method.value = 'classical'
-    resetToStyle(options.value.classical.default)
-  } catch {
-    loadError.value = 'The cartoon styles could not be loaded. Is the backend running?'
-  }
-})
+  watchEffect(() => {
+    const style = styleItems.value.find((item) => item.value === settings.value.style)
+    const intensity =
+      props.method === 'diffusion'
+        ? INTENSITIES.find((item) => item.value === settings.value.strength)?.title ||
+          'Transformation ' + settings.value.strength
+        : ''
+    summary.value = [METHOD_LABELS[props.method], style?.title, intensity].filter(Boolean).join(' · ')
+  })
+
+  // After the first finished diffusion request the server keeps the model loaded.
+  watch(
+    () => props.disabled,
+    (busy, wasBusy) => {
+      if (wasBusy && !busy && props.method === 'diffusion') diffusion.value.loaded = true
+    }
+  )
+}
 </script>
 
 <template>
-  <v-alert v-if="loadError" type="error" density="compact" role="alert">{{ loadError }}</v-alert>
-  <div v-else-if="options" class="d-flex flex-column ga-2">
-    <!-- Simple view: method and one of our tuned style presets. -->
-    <div class="d-flex flex-wrap align-center ga-3">
-      <v-btn-toggle
-        :model-value="method"
-        mandatory
-        color="primary"
-        variant="outlined"
-        density="comfortable"
-        divided
-        :disabled="disabled"
-        @update:model-value="changeMethod"
-      >
-        <v-btn value="classical">Classical</v-btn>
-        <v-btn value="diffusion" :disabled="!diffusion.available">Diffusion</v-btn>
-        <v-btn value="whitebox" :disabled="!whitebox.available">White-box GAN</v-btn>
-      </v-btn-toggle>
+  <!-- Quick view: one of our tuned style presets (and the intensity for diffusion). -->
+  <div v-if="section === 'quick'" class="d-flex flex-column ga-3">
+    <v-select
+      :model-value="settings.style"
+      :items="styleItems"
+      label="Style"
+      :disabled="disabled"
+      hide-details
+      @update:model-value="resetToStyle"
+    />
+    <template v-if="method === 'diffusion'">
       <v-select
-        v-if="method !== 'whitebox'"
-        :model-value="settings.style"
-        :items="styleItems"
-        label="Style"
-        variant="outlined"
-        density="compact"
-        hide-details
-        style="min-width: 200px"
-        :disabled="disabled"
-        @update:model-value="resetToStyle"
-      />
-    </div>
-
-    <!-- Diffusion only: how far the result may move away from the photo. -->
-    <div v-if="method === 'diffusion'" class="d-flex flex-wrap align-center ga-3">
-      <span class="text-body-medium">Intensity</span>
-      <v-btn-toggle
         :model-value="settings.strength"
-        color="primary"
-        variant="outlined"
-        density="comfortable"
-        divided
+        :items="INTENSITIES"
+        label="Intensity"
+        hint="Subtle keeps people recognizable."
+        persistent-hint
         :disabled="disabled"
-        @update:model-value="set('strength', $event ?? settings.strength)"
-      >
-        <v-btn v-for="item in INTENSITIES" :key="item.value" :value="item.value">{{ item.title }}</v-btn>
-      </v-btn-toggle>
-      <span class="text-body-small text-medium-emphasis">Subtle keeps people recognizable.</span>
-    </div>
+        @update:model-value="set('strength', $event)"
+      />
+      <p class="text-body-small text-medium-emphasis my-0">
+        Runs on {{ diffusion.device.toUpperCase() }}, about 5 s per image.
+        <span v-if="!diffusion.loaded">The first image also loads the model (up to a few minutes).</span>
+      </p>
+    </template>
+  </div>
 
-    <p v-if="method === 'whitebox'" class="text-body-small text-medium-emphasis">
-      Pretrained White-box Cartoonization GAN (Wang &amp; Yu, 2020); one fixed style, no prompt.
-    </p>
-    <p v-else-if="!diffusion.available" class="text-body-small text-medium-emphasis">
-      Diffusion is not installed on this server (needs torch and diffusers).
-    </p>
-    <p v-else-if="method === 'diffusion'" class="text-body-small text-medium-emphasis">
-      Runs on {{ diffusion.device.toUpperCase() }}, about 5 s per image on a GPU.
-      <span v-if="!diffusion.loaded">The first image also loads the model and can take a few minutes.</span>
-    </p>
-
-    <!-- Expert view: every parameter, labelled with the technique it controls. -->
+  <!-- Expert view: every parameter, labelled with the technique it controls. -->
+  <div v-else>
     <v-expansion-panels variant="accordion" flat>
       <v-expansion-panel title="Custom settings">
         <v-expansion-panel-text>
@@ -203,26 +156,8 @@ onMounted(async () => {
             >
           </div>
 
-          <!-- White-box: generator output, then a guided filter removes its artifacts. -->
-          <v-row v-if="method === 'whitebox'" dense>
-            <v-col cols="12" sm="6">
-              <v-slider
-                :model-value="settings.strength"
-                label="Strength"
-                hint="Blend of raw generator output (0) and guided-filter result (1)"
-                persistent-hint
-                min="0"
-                max="1"
-                step="0.1"
-                thumb-label
-                :disabled="disabled"
-                @update:model-value="set('strength', $event)"
-              />
-            </v-col>
-          </v-row>
-
           <!-- Classical pipeline: bilateral filter -> k-means -> Canny outlines. -->
-          <v-row v-else-if="method === 'classical'" dense>
+          <v-row v-if="method === 'classical'" dense>
             <v-col cols="12" sm="6">
               <v-slider
                 :model-value="settings.sigma_color"
@@ -452,5 +387,4 @@ onMounted(async () => {
       </v-expansion-panel>
     </v-expansion-panels>
   </div>
-  <v-progress-linear v-else indeterminate color="primary" aria-label="Loading styles" />
 </template>

@@ -1,7 +1,14 @@
 <script setup>
-import { onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { mdiClose, mdiUpload } from '@mdi/js'
-import { cartoonifyImage, downloadPhoto, processingErrorMessage } from '../api'
+import {
+  applyImageBlur,
+  applyImageWhitebox,
+  cartoonifyImage,
+  downloadPhoto,
+  fetchCartoonOptions,
+  processingErrorMessage
+} from '../api'
 import { MAX_UPLOAD_BYTES } from '../config'
 import { addLocalPhoto, store } from '../store'
 import CartoonSettings from './CartoonSettings.vue'
@@ -9,28 +16,56 @@ import PhotoPreview from './PhotoPreview.vue'
 
 // ref() creates a value Vue tracks: use .value in JavaScript, but not in the template.
 const fileInput = ref(null)
-const showCartoon = ref(false)
+const processedImage = ref('')
+const showProcessed = ref(false)
 const isLoading = ref(false)
 const errorMessage = ref('')
-// Chosen pipeline and its slider values; CartoonSettings fills them with the style defaults.
-const method = ref('classical')
-const settings = ref({})
-// Short description of the current choice, e.g. "Diffusion · Studio Ghibli".
-const summary = ref('')
 let pendingRequest
+const method = ref('blur')
+const delta = ref(1)
 
-// Every result is kept as a variant, so methods and settings can be compared side by side.
+// Classical and Diffusion come with their own style presets and sliders (CartoonSettings).
+const cartoonOptions = ref(null)
+const settings = ref({})
+const summary = ref('')
+const hasCartoonSettings = computed(
+  () => cartoonOptions.value && (method.value === 'classical' || method.value === 'diffusion')
+)
+
+const methods = computed(() => [
+  { title: 'Blur', value: 'blur' },
+  { title: 'Whitebox', value: 'whitebox' },
+  { title: 'Classical', value: 'classical', props: { disabled: !cartoonOptions.value } },
+  {
+    title: 'Diffusion',
+    value: 'diffusion',
+    props: { disabled: !cartoonOptions.value?.diffusion.available }
+  }
+])
+
+onMounted(async () => {
+  try {
+    cartoonOptions.value = await fetchCartoonOptions()
+  } catch {
+    // Without the options only Blur and Whitebox stay selectable.
+  }
+})
+
 const variants = ref([])
 const selectedVariant = ref(null)
 let variantNumber = 0
 
-// Discard all results and release their temporary browser URLs.
-function clearVariants() {
-  for (const variant of variants.value) URL.revokeObjectURL(variant.url)
+// Discard the previous result and release its temporary browser URL.
+function clearProcessing() {
+  if (processedImage.value) URL.revokeObjectURL(processedImage.value)
+  for (const variant of variants.value) {
+    if (variant.url !== processedImage.value) URL.revokeObjectURL(variant.url)
+  }
   variants.value = []
   selectedVariant.value = null
   variantNumber = 0
-  showCartoon.value = false
+  processedImage.value = ''
+  showProcessed.value = false
 }
 
 function cancelProcessing() {
@@ -44,7 +79,7 @@ watch(
   () => store.selectedImage,
   () => {
     cancelProcessing()
-    clearVariants()
+    clearProcessing()
     errorMessage.value = ''
   },
   { flush: 'sync' }
@@ -52,7 +87,7 @@ watch(
 
 onBeforeUnmount(() => {
   cancelProcessing()
-  clearVariants()
+  clearProcessing()
 })
 
 // Check uploads before adding them to the shared photo list.
@@ -69,11 +104,13 @@ function handleImageUpload(file) {
   addLocalPhoto(file)
 }
 
-async function applyCartoon() {
+async function applyProcessing() {
   const image = store.selectedImage
   if (!image || isLoading.value) return
-  // Remember what was requested: the sliders may change while the server is working.
-  const requested = { method: method.value, settings: { ...settings.value }, label: summary.value }
+  const requestedMethod = method.value
+  const requestedDelta = delta.value
+  const requestedSettings = { ...settings.value }
+  const requestedSummary = summary.value
   const controller = new AbortController()
   pendingRequest = controller
   isLoading.value = true
@@ -91,20 +128,31 @@ async function applyCartoon() {
       errorMessage.value = 'The original image exceeds the 10 MiB upload limit.'
       return
     }
-    // Send the image and the slider values to Python, then show the returned PNG.
-    const result = await cartoonifyImage(
-      requested.method,
-      blob,
-      image.name,
-      requested.settings,
-      controller.signal
-    )
+    // Send the image to Python, then turn the returned PNG bytes into a displayable URL.
+    let result
+    if (requestedMethod === 'whitebox') {
+      result = await applyImageWhitebox(blob, image.name, requestedDelta, controller.signal)
+    } else if (requestedMethod === 'classical' || requestedMethod === 'diffusion') {
+      // Our pipelines receive the slider values as one JSON field (validated by the backend).
+      result = await cartoonifyImage(requestedMethod, blob, image.name, requestedSettings, controller.signal)
+    } else {
+      result = await applyImageBlur(blob, image.name, controller.signal)
+    }
+
     if (controller.signal.aborted || store.selectedImage !== image) return
     const variant = {
       id: crypto.randomUUID(),
       number: ++variantNumber,
       url: URL.createObjectURL(result),
-      ...requested
+      method: requestedMethod,
+      delta: requestedMethod === 'whitebox' ? requestedDelta : null,
+      settings: requestedSettings,
+      label:
+        requestedMethod === 'whitebox'
+          ? `Whitebox Strength ${requestedDelta.toFixed(1)}`
+          : requestedMethod === 'blur'
+            ? 'Blur'
+            : requestedSummary
     }
     variants.value.push(variant)
     selectVariant(variant)
@@ -121,12 +169,13 @@ async function applyCartoon() {
   }
 }
 
-// Showing a variant also restores its method and sliders, so it can be tweaked further.
 function selectVariant(variant) {
   selectedVariant.value = variant
-  showCartoon.value = true
+  processedImage.value = variant.url
+  showProcessed.value = true
   method.value = variant.method
-  settings.value = { ...variant.settings }
+  if (variant.method === 'whitebox') delta.value = variant.delta
+  if (variant.method === 'classical' || variant.method === 'diffusion') settings.value = { ...variant.settings }
 }
 
 function removeVariant(id) {
@@ -136,21 +185,31 @@ function removeVariant(id) {
   URL.revokeObjectURL(removed.url)
   if (selectedVariant.value?.id === id) {
     const replacement = variants.value.at(-1)
+    selectedVariant.value = replacement ?? null
+    processedImage.value = replacement?.url ?? ''
     if (replacement) {
-      selectVariant(replacement)
+      method.value = replacement.method
+      if (replacement.method === 'whitebox') delta.value = replacement.delta
+      if (replacement.method === 'classical' || replacement.method === 'diffusion') {
+        settings.value = { ...replacement.settings }
+      }
     } else {
-      selectedVariant.value = null
-      showCartoon.value = false
+      showProcessed.value = false
     }
   }
+}
+
+function clearVariants() {
+  cancelProcessing()
+  clearProcessing()
 }
 </script>
 
 <template>
-  <v-container tag="section" class="d-flex align-center justify-center fill-height" aria-labelledby="cartoon-title">
+  <v-container tag="section" class="d-flex align-center justify-center fill-height" aria-labelledby="blur-title">
     <v-card width="100%" max-width="850" class="pa-4" elevation="1">
       <v-card-title>
-        <h2 id="cartoon-title" class="my-0 text-headline">Cartoonify Me</h2>
+        <h2 id="blur-title" class="my-0 text-headline">Cartoonify</h2>
       </v-card-title>
       <v-card-text>
         <p class="mb-4">Upload an image or select a photo from the gallery.</p>
@@ -162,12 +221,11 @@ function removeVariant(id) {
             <v-sheet color="background" rounded border class="position-relative overflow-hidden">
               <!-- Keep both previews mounted: v-show only hides them, avoiding reloads and flashes. -->
               <PhotoPreview
-v-if="store.selectedImage" v-show="!showCartoon" :image="store.selectedImage" :height="300"
+v-if="store.selectedImage" v-show="!showProcessed" :image="store.selectedImage" :height="300"
                 :size="720" />
               <v-img
-v-if="selectedVariant" v-show="showCartoon" :src="selectedVariant.url" :transition="false" eager
-                :alt="'Variant ' + selectedVariant.number + ': ' + selectedVariant.label" :height="300"
-                width="100%" />
+v-if="processedImage" v-show="showProcessed" :src="processedImage" :transition="false" eager
+                :alt="selectedVariant ? 'Variant ' + selectedVariant.number + ': ' + selectedVariant.label : 'Processed image'" :height="300" width="100%" />
               <v-sheet
 v-if="!store.selectedImage" tag="button" type="button" height="300" width="100%"
                 color="background" class="d-flex align-center justify-center" aria-label="Choose an image"
@@ -185,7 +243,7 @@ v-if="store.selectedImage" :icon="mdiClose" size="small" color="error" position=
             </v-sheet>
             <p v-if="store.selectedImage" class="mt-2 text-body-small" aria-live="polite">
               {{
-                showCartoon && selectedVariant
+                showProcessed && selectedVariant
                   ? 'Variant ' + selectedVariant.number + ' · ' + selectedVariant.label
                   : 'Original'
               }}
@@ -193,35 +251,47 @@ v-if="store.selectedImage" :icon="mdiClose" size="small" color="error" position=
           </v-col>
           <v-col cols="12" sm="4" class="d-flex flex-column ga-3">
             <!-- The empty preview opens this same file picker through its ref. -->
+             <v-select v-model="method" :items="methods" label="Method" :disabled="isLoading" />
+                <v-slider v-if="method === 'whitebox'" v-model="delta" label="Whitebox Strength" :min="0" :max="1" :step="0.1" :disabled="isLoading" thumb-label />
+            <CartoonSettings
+              v-if="hasCartoonSettings"
+              v-model:settings="settings"
+              v-model:summary="summary"
+              :method="method"
+              :options="cartoonOptions"
+              section="quick"
+              :disabled="isLoading"
+            />
             <v-file-input
 ref="fileInput" :model-value="store.selectedImage?.file || null" label="Choose image"
               accept=".jpg,.jpeg,.png,.webp,.gif,.bmp,.tif,.tiff" variant="outlined" hide-details
               @update:model-value="handleImageUpload" />
             <v-btn
 :prepend-icon="mdiUpload" color="primary" block :disabled="!store.selectedImage || isLoading"
-              :loading="isLoading" @click="applyCartoon">Cartoonify</v-btn>
+              :loading="isLoading" @click="applyProcessing">Cartoonify image</v-btn>
           </v-col>
         </v-row>
-        <!-- Pipeline, style and sliders; changes apply on the next click on "Cartoonify". -->
-        <v-divider class="my-4" />
+        <!-- All parameters of the chosen pipeline, collapsed by default. -->
         <CartoonSettings
-          v-model:method="method"
+          v-if="hasCartoonSettings"
           v-model:settings="settings"
-          v-model:summary="summary"
+          :method="method"
+          :options="cartoonOptions"
+          section="custom"
           :disabled="isLoading"
+          class="mt-4"
         />
         <section v-if="variants.length" class="mt-6" aria-labelledby="variants-title">
           <div class="d-flex align-center justify-space-between flex-wrap ga-2 mb-3">
-            <h3 id="variants-title" class="text-title-medium my-0">Variants</h3>
             <div class="d-flex ga-2">
               <v-btn
-                :variant="!showCartoon ? 'flat' : 'outlined'"
-                :aria-pressed="!showCartoon"
+                :variant="!showProcessed ? 'flat' : 'outlined'"
+                :aria-pressed="!showProcessed"
                 color="primary"
-                @click="showCartoon = false"
+                @click="showProcessed = false"
                 >Original</v-btn
               >
-              <v-btn variant="text" :disabled="isLoading" @click="clearVariants">Clear variants</v-btn>
+              <v-btn variant="text" @click="clearVariants">Clear variants</v-btn>
             </div>
           </div>
           <div class="variant-grid">
@@ -230,15 +300,14 @@ ref="fileInput" :model-value="store.selectedImage?.file || null" label="Choose i
               :key="variant.id"
               class="variant-card"
               :class="{
-                'variant-card--selected': showCartoon && selectedVariant?.id === variant.id
+                'variant-card--selected': showProcessed && selectedVariant?.id === variant.id
               }"
             >
               <button
                 type="button"
                 class="variant-select"
                 :aria-label="'Show variant ' + variant.number + ': ' + variant.label"
-                :aria-pressed="showCartoon && selectedVariant?.id === variant.id"
-                :disabled="isLoading"
+                :aria-pressed="showProcessed && selectedVariant?.id === variant.id"
                 @click="selectVariant(variant)"
               >
                 <img :src="variant.url" :alt="variant.label" class="variant-thumbnail" />
