@@ -15,6 +15,7 @@ const errorMessage = ref('')
 let pendingRequest
 const method = ref('blur')
 const delta = ref(1)
+const inputVariant = ref(null)
 
 const methods = [
   { title: 'Blur', value: 'blur' },
@@ -36,6 +37,7 @@ function clearProcessing() {
   variantNumber = 0
   processedImage.value = ''
   showProcessed.value = false
+  inputVariant.value = null
 }
 
 function cancelProcessing() {
@@ -86,8 +88,9 @@ async function applyProcessing() {
 
   try {
     // Local uploads already contain a File; CEWE originals must be downloaded first.
-    const blob =
-      image.source === 'local'
+    const blob = inputVariant.value
+      ? inputVariant.value.blob
+      : image.source === 'local'
         ? image.file
         : await downloadPhoto(image.id, store.session.cldId, { signal: controller.signal })
 
@@ -106,6 +109,7 @@ async function applyProcessing() {
     const variant = {
       id: crypto.randomUUID(),
       number: ++variantNumber,
+      blob: result,
       url: URL.createObjectURL(result),
       method: requestedMethod,
       delta: requestedMethod === 'whitebox' ? requestedDelta : null,
@@ -138,6 +142,10 @@ function removeVariant(id) {
   const index = variants.value.findIndex((variant) => variant.id === id)
   if (index < 0) return
   const [removed] = variants.value.splice(index, 1)
+  if (inputVariant.value?.id === id) {
+    cancelProcessing()
+    inputVariant.value = null
+  }
   URL.revokeObjectURL(removed.url)
   if (selectedVariant.value?.id === id) {
     const replacement = variants.value.at(-1)
@@ -204,6 +212,9 @@ v-if="store.selectedImage" :icon="mdiClose" size="small" color="error" position=
           </v-col>
           <v-col cols="12" sm="4" class="d-flex flex-column ga-3">
             <!-- The empty preview opens this same file picker through its ref. -->
+            <v-select v-model="inputVariant" :items="variants" :item-title="variant => 'Variant ' + variant.number" item-value="id" return-object
+              clearable label="Starting image" placeholder="Original" persistent-placeholder
+              :disabled="isLoading || !variants.length" />
              <v-select v-model="method" :items="methods" label="Method" :disabled="isLoading" />
                 <v-slider v-if="method === 'whitebox'" v-model="delta" label="Whitebox Strength" :min="0" :max="1" :step="0.1" :disabled="isLoading" thumb-label />
             <v-file-input
